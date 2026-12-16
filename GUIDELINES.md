@@ -1311,12 +1311,14 @@ class RoomController extends _$RoomController {
     if (confirmed != true) return;    // check in the controller
     final currentState = state.requireValue;
     state = const AsyncLoading();
-    state = await AsyncValue.guard(
+    final result = await AsyncValue.guard(
       () async {
         await _deleteMessageUseCase.execute(messageId);
         return currentState;
       },
     );
+    if (!ref.mounted) return;          // the screen can close during the delete
+    state = result;
   }
 }
 ```
