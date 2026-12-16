@@ -1148,36 +1148,31 @@ Document the migration in the PR description and add a migration test.
 
 ```dart
 late Box<InvitationModel> testBox;
-late Future<void> closeBoxFuture;
 
 setUp(() async {
   // In-memory Hive
   Hive.init(Directory.systemTemp.createTempSync().path);
   testBox = await Hive.openBox<InvitationModel>('test.invitations');
-  closeBoxFuture = Future.value();
+  // Registered before the container, so it runs after the container is disposed
+  addTearDown(() async {
+    await testBox.close();
+    await Hive.deleteFromDisk();
+  });
 
   // Mocked SharedPreferences
   SharedPreferences.setMockInitialValues({});
   final prefs = await SharedPreferences.getInstance();
 
-  container = ProviderContainer(
+  // Disposes itself at teardown (ADR 0037 §2)
+  container = ProviderContainer.test(
+    retry: (_, _) => null,
     overrides: [
-      invitationsBoxProvider.overrideWith((ref) {
-        ref.onDispose(() {
-          closeBoxFuture = testBox.close();
-        });
-        return testBox;
-      }),
+      invitationsBoxProvider.overrideWith((ref) => testBox),
       sharedPreferencesProvider.overrideWithValue(AsyncValue.data(prefs)),
     ],
   );
 });
 
-tearDown(() async {
-  container.dispose();
-  await closeBoxFuture;
-  await Hive.deleteFromDisk();
-});
 ```
 
 In practice: never mock the DataSource directly in tests — override the persistence provider with an in-memory instance and let the real DataSource run. Mocking the DataSource hides schema bugs and serialization issues.
@@ -1213,9 +1208,9 @@ debugPrint('debug: $value');
 | Logger | Role | Active when |
 |--------|------|-------------|
 | `ConsoleLogger` | Prints to debug console | `kDebugMode` only |
-| `SentryLogger` | Captures `wtf`-level entries as Sentry exceptions | Release builds |
+| `SentryLogger` | Captures `wtf`-level entries, and any entry whose message matches `SentryTrackedEvents.active`, as Sentry events | Release builds |
 
-The bridge between `Logs()` (SDK) and `LogOrchestrator` (app) is `initMatrixLogger()`, which maps SDK log levels to `LogLevel` and forwards every `LogEvent` as a `LogEntry`. `SentryLogger` captures only entries mapped to `wtf`; ordinary error entries remain in the application logging pipeline.
+The bridge between `Logs()` (SDK) and `LogOrchestrator` (app) is `initMatrixLogger()`, which maps SDK log levels to `LogLevel` and forwards every `LogEvent` as a `LogEntry`. `SentryLogger` captures entries mapped to `wtf`, plus any entry whose message matches `SentryTrackedEvents.active`, whatever its level; other error entries remain in the application logging pipeline.
 
 **Error capture pattern**:
 
@@ -1229,7 +1224,7 @@ try {
 }
 ```
 
-Errors logged with `.e()` are **not** sent to Sentry by the current `SentryLogger`, even when they include an exception object. For critical / "should never happen" failures, use `Logs().wtf()` to ensure Sentry capture. If the implementation later forwards `.e()` entries with exceptions, update this rule and the logger table together.
+Errors logged with `.e()` are **not** sent to Sentry by the current `SentryLogger`, even when they include an exception object, unless their message matches `SentryTrackedEvents.active`. For critical / "should never happen" failures, use `Logs().wtf()` to ensure Sentry capture. If the implementation later forwards `.e()` entries with exceptions, update this rule and the logger table together.
 
 **What to NEVER log** — The application handles end-to-end encrypted data. The following must never appear in any log, at any level:
 
@@ -1312,6 +1307,7 @@ class RoomController extends _$RoomController {
     required Future<bool?> Function() confirm,
   }) async {
     final confirmed = await confirm(); // call the UI function
+    if (!ref.mounted) return;          // the dialog can outlive the screen
     if (confirmed != true) return;    // check in the controller
     final currentState = state.requireValue;
     state = const AsyncLoading();
@@ -2191,7 +2187,7 @@ Routes are declared via `@TypedGoRoute` with a hierarchy for nested routes. Impl
   ],
 )
 @immutable
-class HomeRoute extends GoRouteData {
+class HomeRoute extends GoRouteData with $HomeRoute {
   const HomeRoute();
 
   @override
@@ -2200,7 +2196,7 @@ class HomeRoute extends GoRouteData {
 }
 
 @immutable
-class RoomRoute extends GoRouteData {
+class RoomRoute extends GoRouteData with $RoomRoute {
   const RoomRoute({required this.id, this.$extra});
   final String id;
   final RoomEntity? $extra;
@@ -2268,7 +2264,7 @@ Widget build(BuildContext context) {
 ```dart
 @TypedGoRoute<HomeRoute>(path: '/')
 @immutable
-class HomeRoute extends GoRouteData {
+class HomeRoute extends GoRouteData with $HomeRoute {
   const HomeRoute();
 
   @override
